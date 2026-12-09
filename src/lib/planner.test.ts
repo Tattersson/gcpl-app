@@ -19,7 +19,11 @@ import {
   getPhaseLineOpacity,
 } from './animationEngine';
 import { renderDrillStaticSvgDataUrl } from './snapshotSvg';
-import { resolveKeycloakEndpoints } from './auth';
+import {
+  AuthConfigError,
+  assertSessionSecretConfigured,
+  resolveKeycloakEndpoints,
+} from './auth';
 import {
   DEFAULT_BRANDING_CONFIG,
   MATERIAL_THEME_PRESETS,
@@ -405,6 +409,41 @@ describe('Dynamic Keycloak Endpoint Resolution & Route Verification', () => {
       publicOrigin: 'https://planner.club.fi',
     });
     assert.equal(fromFull.issuer, 'https://sso.club.fi/realms/goalies');
+  });
+
+  it('validates AUTH_SECRET in production before setup commits', () => {
+    assert.throws(
+      () => assertSessionSecretConfigured({ NODE_ENV: 'production', AUTH_SECRET: '' }),
+      AuthConfigError
+    );
+    assert.throws(
+      () =>
+        assertSessionSecretConfigured({
+          NODE_ENV: 'production',
+          AUTH_SECRET: '   ',
+        }),
+      AuthConfigError
+    );
+    assert.throws(
+      () =>
+        assertSessionSecretConfigured({
+          NODE_ENV: 'production',
+          AUTH_SECRET: 'gcpl-super-secret-jwt-key-change-in-production',
+        }),
+      AuthConfigError
+    );
+    assert.doesNotThrow(() =>
+      assertSessionSecretConfigured({
+        NODE_ENV: 'production',
+        AUTH_SECRET: 'a-real-random-production-secret-value',
+      })
+    );
+    assert.doesNotThrow(() =>
+      assertSessionSecretConfigured({
+        NODE_ENV: 'development',
+        AUTH_SECRET: '',
+      })
+    );
   });
 
   it('has unencoded Next.js dynamic route directories for [id] and [token]', () => {

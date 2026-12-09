@@ -8,17 +8,34 @@ import { getSystemSettings, getUserById } from '@/lib/db';
 const SESSION_COOKIE = 'gcpl_session';
 const DEFAULT_SECRET = 'gcpl-super-secret-jwt-key-change-in-production';
 
+export class AuthConfigError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthConfigError';
+  }
+}
+
 /**
  * Resolves the JWT signing key. In production a real AUTH_SECRET is mandatory:
  * the default value is public in this repo, so anyone could forge an ADMIN session.
  * Throwing here makes sign/verify fail closed (no session) instead of trusting the default.
  */
-function getSecretKey(): Uint8Array {
-  const secret = process.env.AUTH_SECRET;
-  if (process.env.NODE_ENV === 'production' && (!secret || secret === DEFAULT_SECRET)) {
-    throw new Error('AUTH_SECRET must be set to a non-default value in production.');
+function getSecretKey(env: Record<string, string | undefined> = process.env): Uint8Array {
+  const secret = env.AUTH_SECRET?.trim();
+  if (env.NODE_ENV === 'production' && (!secret || secret === DEFAULT_SECRET)) {
+    throw new AuthConfigError('AUTH_SECRET must be set to a non-default value in production.');
   }
   return new TextEncoder().encode(secret || DEFAULT_SECRET);
+}
+
+/**
+ * Validates that session signing is properly configured before mutating state
+ * (for example, before committing first-run setup).
+ */
+export function assertSessionSecretConfigured(
+  env: Record<string, string | undefined> = process.env
+): void {
+  getSecretKey(env);
 }
 
 export interface SessionPayload {
@@ -124,13 +141,15 @@ export function resolveKeycloakEndpoints(config: KeycloakConfig): {
 }
 
 /**
- * Builds the dynamic Keycloak OIDC authorization redirect URL using settings stored in PostgreSQL.
+ * Builds the dynamic Keycloak OIDC authorization redirect URL using effective settings (environment or PostgreSQL).
  */
 export async function buildKeycloakAuthRedirectUrl(state: string): Promise<string> {
   const settings = await getSystemSettings();
   const kc = settings.keycloakConfig;
   if (!kc.issuerUrl || !kc.clientId) {
-    throw new Error('Keycloak is enabled, but Issuer URL or Client ID is missing in Admin Settings.');
+    throw new Error(
+      'Keycloak is enabled, but Issuer URL or Client ID is missing in Admin Settings or .env.'
+    );
   }
 
   const endpoints = resolveKeycloakEndpoints(kc);

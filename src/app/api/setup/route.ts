@@ -2,10 +2,13 @@ import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   completeInitialSetup,
+  getStoredSystemSettings,
   getSystemSettings,
   isSetupComplete,
 } from '@/lib/db';
 import {
+  AuthConfigError,
+  assertSessionSecretConfigured,
   createSessionToken,
   getSessionCookieName,
   hashPassword,
@@ -48,14 +51,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'A valid setup token is required.' }, { status: 403 });
     }
 
-    if (!name || !email || !password || password.length < 6) {
+    if (
+      typeof name !== 'string' ||
+      typeof email !== 'string' ||
+      typeof password !== 'string' ||
+      !name.trim() ||
+      !email.trim() ||
+      password.length < 6
+    ) {
       return NextResponse.json(
         { error: 'Name, email, and a password of at least 6 characters are required.' },
         { status: 400 }
       );
     }
 
-    const currentSettings = await getSystemSettings();
+    // Fail before writing to the database if AUTH_SECRET is missing or still the default in production.
+    assertSessionSecretConfigured();
+
+    const currentSettings = await getStoredSystemSettings();
     const useKeycloak = Boolean(enableKeycloak && keycloakConfig?.issuerUrl && keycloakConfig?.clientId);
     const authMode = useKeycloak ? 'keycloak' : 'local';
     const mergedKeycloakConfig = useKeycloak
@@ -86,7 +99,11 @@ export async function POST(req: NextRequest) {
       maxAge: 60 * 60 * 24 * 7,
     });
     return res;
-  } catch {
+  } catch (err) {
+    console.error('[api/setup] POST failed:', err);
+    if (err instanceof AuthConfigError) {
+      return NextResponse.json({ error: err.message }, { status: 500 });
+    }
     return NextResponse.json({ error: 'Failed to complete setup' }, { status: 500 });
   }
 }

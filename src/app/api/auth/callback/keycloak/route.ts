@@ -5,6 +5,7 @@ import {
   getSessionCookieName,
   resolveKeycloakEndpoints,
 } from '@/lib/auth';
+import { getEnvKeycloakInternalUrl } from '@/lib/keycloakEnv';
 
 export async function GET(req: NextRequest) {
   const settings = await getSystemSettings();
@@ -25,7 +26,11 @@ export async function GET(req: NextRequest) {
   }
 
   try {
-    const endpoints = resolveKeycloakEndpoints(kc);
+    const internalUrl =
+      settings.keycloakSource === 'env' ? getEnvKeycloakInternalUrl() : null;
+    const endpoints = resolveKeycloakEndpoints(
+      internalUrl ? { ...kc, issuerUrl: internalUrl } : kc
+    );
     const redirectUri = `${origin}/api/auth/callback/keycloak`;
 
     const tokenParams = new URLSearchParams({

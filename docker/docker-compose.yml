@@ -33,6 +33,14 @@ services:
       # Required: signs session cookies. Generate with: openssl rand -base64 48
       AUTH_SECRET: ${AUTH_SECRET:?Set AUTH_SECRET in docker/.env (openssl rand -base64 48)}
       NEXT_PUBLIC_APP_URL: ${NEXT_PUBLIC_APP_URL:-http://localhost:3000}
+      # Optional Keycloak OIDC authentication via .env (in-app Admin Settings still work when unset or KEYCLOAK_ENABLED=false)
+      KEYCLOAK_ENABLED: ${KEYCLOAK_ENABLED:-}
+      KEYCLOAK_ISSUER_URL: ${KEYCLOAK_ISSUER_URL:-}
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-}
+      KEYCLOAK_CLIENT_ID: ${KEYCLOAK_CLIENT_ID:-}
+      KEYCLOAK_CLIENT_SECRET: ${KEYCLOAK_CLIENT_SECRET:-}
+      KEYCLOAK_PUBLIC_ORIGIN: ${KEYCLOAK_PUBLIC_ORIGIN:-}
+      KEYCLOAK_INTERNAL_URL: ${KEYCLOAK_INTERNAL_URL:-}
     ports:
       - "${APP_PORT:-3000}:3000"
 

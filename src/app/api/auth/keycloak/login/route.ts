@@ -18,7 +18,9 @@ export async function GET() {
     return NextResponse.redirect(
       new URL(
         `/login?error=${encodeURIComponent(err?.message || 'Keycloak redirect failed')}`,
-        process.env.NEXT_PUBLIC_APP_URL || 'http://localhost:3000'
+        process.env.KEYCLOAK_PUBLIC_ORIGIN ||
+          process.env.NEXT_PUBLIC_APP_URL ||
+          'http://localhost:3000'
       )
     );
   }

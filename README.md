@@ -6,7 +6,8 @@ Full-stack Next.js application for Ice Hockey Goalie Coaches to plan, animate, c
 - **Dynamic Authentication (Local NextAuth/Auth.js + In-App Keycloak Setup)**:
   - Runs out of the box with local PostgreSQL credentials & JWT sessions when no Keycloak server is configured.
   - Includes a **First-Run Admin Setup** wizard (`/setup`) and an **Admin Dashboard** (`/admin`) where an administrator can configure an external **Keycloak** server directly in the UI (stored in PostgreSQL) without editing `.env` files.
-  - When Keycloak is enabled in Admin Settings, NextAuth local login is disabled and authentication switches to Keycloak OIDC.
+  - Also supports configuring Keycloak OIDC directly via environment variables in `.env` (`KEYCLOAK_ENABLED`, `KEYCLOAK_ISSUER_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID`, `KEYCLOAK_CLIENT_SECRET`, `KEYCLOAK_PUBLIC_ORIGIN`, and optional `KEYCLOAK_INTERNAL_URL`).
+  - When Keycloak is enabled in Admin Settings or `.env`, NextAuth local login is disabled and authentication switches to Keycloak OIDC.
 - **Practice Setup Wizard (`/plans/new`)**:
   - Step-by-step setup for session title, date, duration, default rink size, appointed **Goalies**, **Players/Skaters**, and **Coaches**, and initial presentation layout before forwarding to the planner workspace.
 - **5 Ice Hockey Rink Sizes & Sections**:

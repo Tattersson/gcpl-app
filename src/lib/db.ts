@@ -21,6 +21,7 @@ import {
   normalizeImageList,
   normalizeStringList,
 } from '@/lib/offIce';
+import { applyEnvKeycloakSettings } from '@/lib/keycloakEnv';
 
 const DATABASE_URL =
   process.env.DATABASE_URL ||
@@ -165,7 +166,8 @@ export async function ensureDatabaseReady(): Promise<{ backend: 'postgres' | 'fa
     } finally {
       client.release();
     }
-  } catch {
+  } catch (err) {
+    console.error('[db] PostgreSQL initialization failed, falling back to local store:', err);
     schemaInitialized = true;
     useFallbackStore = true;
     readFallback();
@@ -174,10 +176,12 @@ export async function ensureDatabaseReady(): Promise<{ backend: 'postgres' | 'fa
 }
 
 // ============================================================================
-// System Settings (Local NextAuth/Auth.js vs Dynamic DB-Driven Keycloak)
+// System Settings (Local NextAuth/Auth.js vs Dynamic DB-Driven & Env Keycloak)
 // ============================================================================
 
-export async function getSystemSettings(): Promise<SystemSettings & { dbBackend: 'postgres' | 'fallback' }> {
+export async function getStoredSystemSettings(): Promise<
+  SystemSettings & { dbBackend: 'postgres' | 'fallback' }
+> {
   const { backend } = await ensureDatabaseReady();
   if (backend === 'fallback') {
     const state = readFallback();
@@ -215,10 +219,17 @@ export async function getSystemSettings(): Promise<SystemSettings & { dbBackend:
   };
 }
 
+export async function getSystemSettings(): Promise<
+  SystemSettings & { dbBackend: 'postgres' | 'fallback'; keycloakSource: 'env' | 'database' }
+> {
+  const stored = await getStoredSystemSettings();
+  return applyEnvKeycloakSettings(stored);
+}
+
 export async function updateSystemSettings(
   settings: Partial<SystemSettings>
-): Promise<SystemSettings> {
-  const current = await getSystemSettings();
+): Promise<SystemSettings & { keycloakSource: 'env' | 'database' }> {
+  const current = await getStoredSystemSettings();
   const nextAuthMode = settings.authMode ?? current.authMode;
   const nextKeycloakConfig = {
     ...current.keycloakConfig,
@@ -239,7 +250,7 @@ export async function updateSystemSettings(
       updatedAt: new Date().toISOString(),
     };
     writeFallback(state);
-    return state.settings;
+    return applyEnvKeycloakSettings(state.settings);
   }
 
   await getPool().query(
@@ -257,12 +268,12 @@ export async function updateSystemSettings(
     ]
   );
 
-  return {
+  return applyEnvKeycloakSettings({
     authMode: nextAuthMode,
     keycloakConfig: nextKeycloakConfig,
     brandingConfig: nextBrandingConfig,
     updatedAt: new Date().toISOString(),
-  };
+  });
 }
 
 // ============================================================================
@@ -391,22 +402,28 @@ export async function completeInitialSetup(input: {
   }
 
   // Starter content is non-critical and runs after the lock is committed.
-  if (created && (await listPracticePlans()).length === 0) {
-    await createPracticePlan({
-      ownerId: created.id,
-      title: 'Pro Goalie Crease Mastery & Post Integration',
-      description: 'High-tempo morning goalie ice session focusing on T-pushes, RVH post seal, and royal-road pass tracking.',
-      practiceDate: new Date().toISOString().slice(0, 10),
-      durationMinutes: 60,
-      defaultRinkType: 'crease',
-      rosterConfig: {
-        goalies: 2,
-        skaters: 4,
-        coaches: 2,
-        goalieLabels: ['G1', 'G2'],
-        equipment: ['Pucks', 'Cones', 'Deflection Board'],
-      },
-    });
+  if (created) {
+    try {
+      if ((await listPracticePlans()).length === 0) {
+        await createPracticePlan({
+          ownerId: created.id,
+          title: 'Pro Goalie Crease Mastery & Post Integration',
+          description: 'High-tempo morning goalie ice session focusing on T-pushes, RVH post seal, and royal-road pass tracking.',
+          practiceDate: new Date().toISOString().slice(0, 10),
+          durationMinutes: 60,
+          defaultRinkType: 'crease',
+          rosterConfig: {
+            goalies: 2,
+            skaters: 4,
+            coaches: 2,
+            goalieLabels: ['G1', 'G2'],
+            equipment: ['Pucks', 'Cones', 'Deflection Board'],
+          },
+        });
+      }
+    } catch (err) {
+      console.error('[db] Non-critical starter practice plan seed failed during setup:', err);
+    }
   }
   return created;
 }
