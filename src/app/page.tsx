@@ -5,7 +5,9 @@ export const dynamic = 'force-dynamic';
 
 export default async function HomePage() {
   // Fresh instance: run first-time setup. Otherwise the dashboard is public.
-  if (!(await isSetupComplete())) {
+  const complete = await isSetupComplete();
+  if (!complete) {
+    console.info('[home] Setup incomplete -> redirecting to /setup');
     redirect('/setup');
   }
   redirect('/dashboard');

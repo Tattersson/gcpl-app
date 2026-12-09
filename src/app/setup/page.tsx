@@ -25,21 +25,39 @@ export default function FirstRunSetupPage() {
   // Once setup is locked this page has nothing to do: send people to sign-in.
   useEffect(() => {
     fetch('/api/auth/config')
-      .then((res) => res.json())
+      .then((res) => {
+        if (!res.ok) {
+          console.error('[setup] /api/auth/config returned non-OK status:', res.status);
+        }
+        return res.json();
+      })
       .then((data) => {
+        console.info('[setup] Loaded auth config:', {
+          setupRequired: data.setupRequired,
+          authMode: data.authMode,
+          keycloakConfigured: data.keycloakConfigured,
+          setupTokenRequired: data.setupTokenRequired,
+        });
         if (!data.setupRequired) {
           router.replace('/login');
           return;
         }
         setSetupTokenRequired(Boolean(data.setupTokenRequired));
       })
-      .catch(() => undefined);
+      .catch((err) => {
+        console.error('[setup] Failed to fetch /api/auth/config:', err);
+      });
   }, [router]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError('');
     setLoading(true);
+    console.info('[setup] Submitting /api/setup', {
+      email,
+      enableKeycloak,
+      hasSetupToken: Boolean(setupToken),
+    });
 
     try {
       const res = await fetch('/api/setup', {
@@ -60,15 +78,33 @@ export default function FirstRunSetupPage() {
           },
         }),
       });
-      const data = await res.json();
+      const rawText = await res.text();
+      let data: { error?: string; user?: { id?: string; email?: string } } = {};
+      try {
+        data = rawText ? JSON.parse(rawText) : {};
+      } catch {
+        console.error('[setup] Non-JSON response from /api/setup:', {
+          status: res.status,
+          bodyPreview: rawText.slice(0, 300),
+        });
+      }
       if (!res.ok) {
-        setError(data.error || 'Setup failed');
+        console.error('[setup] /api/setup failed:', {
+          status: res.status,
+          error: data.error || rawText.slice(0, 300),
+        });
+        setError(data.error || `Setup failed (HTTP ${res.status})`);
         setLoading(false);
         return;
       }
+      console.info('[setup] /api/setup succeeded:', {
+        userId: data.user?.id,
+        email: data.user?.email,
+      });
       router.push('/dashboard');
       router.refresh();
     } catch (err: any) {
+      console.error('[setup] Network/unexpected error submitting /api/setup:', err);
       setError(err?.message || 'Network error');
       setLoading(false);
     }

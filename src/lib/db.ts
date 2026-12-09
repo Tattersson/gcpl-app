@@ -73,6 +73,41 @@ function buildStarterOffIcePractices(ownerId: string | null = null): OffIcePract
   }));
 }
 
+function describeDatabaseTarget(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    const dbName = parsed.pathname.replace(/^\//, '') || '(default)';
+    return `${parsed.protocol}//${parsed.hostname}:${parsed.port || '5432'}/${dbName}`;
+  } catch {
+    return '(unparseable DATABASE_URL)';
+  }
+}
+
+function formatErrorForLog(err: unknown): Record<string, unknown> {
+  if (err instanceof Error) {
+    const pgErr = err as Error & {
+      code?: string;
+      detail?: string;
+      hint?: string;
+      table?: string;
+      column?: string;
+      constraint?: string;
+    };
+    return {
+      name: pgErr.name,
+      message: pgErr.message,
+      ...(pgErr.code ? { code: pgErr.code } : {}),
+      ...(pgErr.detail ? { detail: pgErr.detail } : {}),
+      ...(pgErr.hint ? { hint: pgErr.hint } : {}),
+      ...(pgErr.table ? { table: pgErr.table } : {}),
+      ...(pgErr.column ? { column: pgErr.column } : {}),
+      ...(pgErr.constraint ? { constraint: pgErr.constraint } : {}),
+      stack: pgErr.stack,
+    };
+  }
+  return { message: String(err) };
+}
+
 // shortcut: single-file JSON fallback when Postgres is offline in local non-Docker dev, use Postgres via docker/docker-compose.yml in production
 function readFallback(): FallbackState {
   try {
@@ -93,8 +128,11 @@ function readFallback(): FallbackState {
       }
       return parsed;
     }
-  } catch {
-    // Ignore parse error and initialize fresh state
+  } catch (err) {
+    console.warn('[db] Failed to read/parse fallback store, initializing fresh state:', {
+      fallbackFile: FALLBACK_FILE,
+      error: formatErrorForLog(err),
+    });
   }
   const initial: FallbackState = {
     users: [],
@@ -115,8 +153,11 @@ function readFallback(): FallbackState {
   };
   try {
     fs.writeFileSync(FALLBACK_FILE, JSON.stringify(initial, null, 2), 'utf-8');
-  } catch {
-    // Ignore read-only fs errors
+  } catch (err) {
+    console.error('[db] Failed to initialize fallback store file:', {
+      fallbackFile: FALLBACK_FILE,
+      error: formatErrorForLog(err),
+    });
   }
   return initial;
 }
@@ -124,8 +165,11 @@ function readFallback(): FallbackState {
 function writeFallback(state: FallbackState): void {
   try {
     fs.writeFileSync(FALLBACK_FILE, JSON.stringify(state, null, 2), 'utf-8');
-  } catch {
-    // Ignore write error
+  } catch (err) {
+    console.error('[db] Failed to write fallback store file (changes will NOT persist):', {
+      fallbackFile: FALLBACK_FILE,
+      error: formatErrorForLog(err),
+    });
   }
 }
 
@@ -134,13 +178,26 @@ export async function ensureDatabaseReady(): Promise<{ backend: 'postgres' | 'fa
     return { backend: useFallbackStore ? 'fallback' : 'postgres' };
   }
 
+  const target = describeDatabaseTarget(DATABASE_URL);
+  const initSqlPath = path.join(process.cwd(), 'docker', 'postgres', 'init.sql');
+  console.info('[db] Initializing database connection:', {
+    target,
+    hasDatabaseUrlEnv: Boolean(process.env.DATABASE_URL),
+    initSqlPath,
+    initSqlExists: fs.existsSync(initSqlPath),
+  });
+
   try {
     const client = await getPool().connect();
     try {
-      const initSqlPath = path.join(process.cwd(), 'docker', 'postgres', 'init.sql');
       if (fs.existsSync(initSqlPath)) {
         const sql = fs.readFileSync(initSqlPath, 'utf-8');
         await client.query(sql);
+        console.info('[db] Applied schema initialization script:', { initSqlPath });
+      } else {
+        console.warn('[db] Schema initialization script not found, assuming schema already exists:', {
+          initSqlPath,
+        });
       }
       const offIceCountRes = await client.query(
         `SELECT COUNT(*)::int AS count FROM off_ice_practices`
@@ -159,15 +216,23 @@ export async function ensureDatabaseReady(): Promise<{ backend: 'postgres' | 'fa
             ]
           );
         }
+        console.info('[db] Seeded starter off-ice practices:', {
+          count: STARTER_OFF_ICE_PRACTICES.length,
+        });
       }
       schemaInitialized = true;
       useFallbackStore = false;
+      console.info('[db] PostgreSQL backend ready:', { target });
       return { backend: 'postgres' };
     } finally {
       client.release();
     }
   } catch (err) {
-    console.error('[db] PostgreSQL initialization failed, falling back to local store:', err);
+    console.error('[db] PostgreSQL initialization failed, falling back to local store:', {
+      target,
+      fallbackFile: FALLBACK_FILE,
+      error: formatErrorForLog(err),
+    });
     schemaInitialized = true;
     useFallbackStore = true;
     readFallback();
@@ -297,14 +362,28 @@ export async function isSetupComplete(): Promise<boolean> {
   const { backend } = await ensureDatabaseReady();
   if (backend === 'fallback') {
     const state = readFallback();
-    return Boolean(state.setupCompletedAt) || state.users.length > 0;
+    const complete = Boolean(state.setupCompletedAt) || state.users.length > 0;
+    console.info('[setup:db] isSetupComplete:', {
+      backend,
+      userCount: state.users.length,
+      setupCompletedAt: state.setupCompletedAt ?? null,
+      complete,
+    });
+    return complete;
   }
   const res = await getPool().query(
     `SELECT (SELECT COUNT(*)::int FROM users) AS users,
             (SELECT setup_completed_at FROM system_settings WHERE id = 1) AS completed_at`
   );
   const row = res.rows[0];
-  return Boolean(row?.completed_at) || (row?.users ?? 0) > 0;
+  const complete = Boolean(row?.completed_at) || (row?.users ?? 0) > 0;
+  console.info('[setup:db] isSetupComplete:', {
+    backend,
+    userCount: row?.users ?? 0,
+    setupCompletedAt: row?.completed_at ?? null,
+    complete,
+  });
+  return complete;
 }
 
 /**
@@ -327,9 +406,23 @@ export async function completeInitialSetup(input: {
   const { backend } = await ensureDatabaseReady();
   let created: AppUser | null = null;
 
+  console.info('[setup:db] completeInitialSetup starting:', {
+    backend,
+    email,
+    authMode: input.authMode,
+    hasKeycloakIssuer: Boolean(input.keycloakConfig?.issuerUrl),
+    hasKeycloakClientId: Boolean(input.keycloakConfig?.clientId),
+  });
+
   if (backend === 'fallback') {
     const state = readFallback();
-    if (state.setupCompletedAt || state.users.length > 0) return null;
+    if (state.setupCompletedAt || state.users.length > 0) {
+      console.warn('[setup:db] completeInitialSetup aborted: fallback store already initialized:', {
+        userCount: state.users.length,
+        setupCompletedAt: state.setupCompletedAt ?? null,
+      });
+      return null;
+    }
     const now = new Date().toISOString();
     const newUser: StoredUser = {
       id: crypto.randomUUID(),
@@ -353,6 +446,11 @@ export async function completeInitialSetup(input: {
     writeFallback(state);
     const { passwordHash: _ph, keycloakSub: _ks, ...publicUser } = newUser;
     created = publicUser;
+    console.info('[setup:db] completeInitialSetup committed to fallback store:', {
+      userId: created.id,
+      email: created.email,
+      fallbackFile: FALLBACK_FILE,
+    });
   } else {
     const client = await getPool().connect();
     try {
@@ -365,7 +463,17 @@ export async function completeInitialSetup(input: {
         `SELECT setup_completed_at FROM system_settings WHERE id = 1 FOR UPDATE`
       );
       const countRes = await client.query(`SELECT COUNT(*)::int AS count FROM users`);
-      if (lock.rows[0]?.setup_completed_at || (countRes.rows[0]?.count ?? 0) > 0) {
+      const existingUsers = countRes.rows[0]?.count ?? 0;
+      const existingCompletedAt = lock.rows[0]?.setup_completed_at ?? null;
+      console.info('[setup:db] Acquired setup lock in PostgreSQL:', {
+        existingUsers,
+        existingCompletedAt,
+      });
+      if (existingCompletedAt || existingUsers > 0) {
+        console.warn('[setup:db] completeInitialSetup rolling back: setup already completed:', {
+          existingUsers,
+          existingCompletedAt,
+        });
         await client.query('ROLLBACK');
         return null;
       }
@@ -393,8 +501,20 @@ export async function completeInitialSetup(input: {
         active: r.active,
         createdAt: new Date(r.created_at).toISOString(),
       };
+      console.info('[setup:db] completeInitialSetup committed to PostgreSQL:', {
+        userId: created.id,
+        email: created.email,
+        authMode: input.authMode,
+      });
     } catch (err) {
-      await client.query('ROLLBACK').catch(() => undefined);
+      console.error('[setup:db] completeInitialSetup transaction failed, rolling back:', {
+        email,
+        authMode: input.authMode,
+        error: formatErrorForLog(err),
+      });
+      await client.query('ROLLBACK').catch((rollbackErr) => {
+        console.error('[setup:db] Rollback failed:', formatErrorForLog(rollbackErr));
+      });
       throw err;
     } finally {
       client.release();
@@ -404,8 +524,9 @@ export async function completeInitialSetup(input: {
   // Starter content is non-critical and runs after the lock is committed.
   if (created) {
     try {
-      if ((await listPracticePlans()).length === 0) {
-        await createPracticePlan({
+      const existingPlans = await listPracticePlans();
+      if (existingPlans.length === 0) {
+        const plan = await createPracticePlan({
           ownerId: created.id,
           title: 'Pro Goalie Crease Mastery & Post Integration',
           description: 'High-tempo morning goalie ice session focusing on T-pushes, RVH post seal, and royal-road pass tracking.',
@@ -420,9 +541,17 @@ export async function completeInitialSetup(input: {
             equipment: ['Pucks', 'Cones', 'Deflection Board'],
           },
         });
+        console.info('[setup:db] Seeded starter practice plan:', { planId: plan.id });
+      } else {
+        console.info('[setup:db] Skipping starter practice plan seed (plans already exist):', {
+          planCount: existingPlans.length,
+        });
       }
     } catch (err) {
-      console.error('[db] Non-critical starter practice plan seed failed during setup:', err);
+      console.error(
+        '[setup:db] Non-critical starter practice plan seed failed during setup:',
+        formatErrorForLog(err)
+      );
     }
   }
   return created;
